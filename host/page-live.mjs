@@ -6,11 +6,14 @@
 //   click on a table, an image, a paragraph (워드·한글) or a cell range (엑셀) is told to the parent
 //   as { type: 'mention', mention: { editor, kind, label, ...where } } — enough for the live tools
 //   to address the same object (table number and cell, picture number, range, text anchor).
-// - The selection, live (워드, `?assistant=parent`): what is selected in the document is told to the
+// - The selection, live (워드 · 마크다운 · 엑셀, `?assistant=parent`): what is selected in the document is told to the
 //   parent as it changes — { type: 'selection', selection: { editor, kind, label, text, ...where } },
 //   null when nothing is — so the parent's chat carries it (the chip in its composer takes the place
 //   of the editor's own 「AI 수정 요청」, hidden there) and its agent addresses exactly that place with
 //   the live tools: the top-level block, and in a table the cells' grid range as the table ops take it.
+// - 마크다운 live session: the host's `markdown:mcp-command` (live.mjs) is answered with the editor's own agent tools
+//   (outline, blocks as markdown, its ops — build-web.mjs exposeMarkdownAgent), each index-addressed batch checked
+//   against what the agent last read so a person typing meanwhile is not overwritten.
 // - 한글 live session: the 한글 editor has no MCP bridge of its own, so this page answers the
 //   host's `hwp:mcp-command` (live.mjs) with the editor's agent plugin (tables, text) and its
 //   document bytes; the host's office_live_* tools reach the open 한글 document through it.
@@ -404,7 +407,7 @@ function installMentions(editor, toParent) {
   const tell = (m) => m && toParent('mention', { mention: { editor, ...m } })
   const onClick = (win) => (e) => {
     if (!(mode || e.altKey)) return
-    if (editor === 'docs') return tell(docsMention(e.target))
+    if (editor === 'docs' || editor === 'markdown') return tell(docsMention(e.target))
     if (editor === 'sheets') return setTimeout(() => tell(sheetsMention()), 120)
     if (editor === 'hwp') return setTimeout(() => hwpMention().then(tell).catch(() => {}), 200)
   }
@@ -513,21 +516,159 @@ export function docsSelection(ed) {
   return { ...base, kind: 'text', blockEnd, label: blockEnd > blockIndex ? L(`문단 ${blockEnd - blockIndex + 1}개`, `${blockEnd - blockIndex + 1} paragraphs`) : L('문단', 'Paragraph') }
 }
 
-function installSelection(toParent) {
+// ---------------------------------------------------------------- the selection, live (마크다운)
+// 2026-12-05 recording: a person selected the last two items of a .md's 「5. 참고 자료」 list and sent 「이 부분도 링크를 걸어줘」 —
+// the page told nothing (it told only 워드's selection), no chip, and the agent took 「이 부분」 for the table it had just made.
+// The markdown editor is tiptap too: the same state, with its own node names (heading, paragraph, bulletList · orderedList ·
+// taskList, table, codeBlock, blockquote). Where the selection is, as the editor's own ops address it (apps/markdown
+// editor/ops.ts: a top-level block range {start, end}), the nearest heading above it (what a person calls the place), and the words.
+const MD_KIND = { paragraph: ['문단', 'Paragraph'], heading: ['제목', 'Heading'], codeBlock: ['코드', 'Code'], blockquote: ['인용', 'Quote'], table: ['표', 'Table'] }
+const isList = (node) => /List$/.test(node?.type?.name || '')
+const plain = (s) => String(s || '').replace(/\s+/g, ' ').trim()
+const mdAgent = () => globalThis.__ieumMarkdownAgent || null
+/** a node's words as the editor's own AI sees them (withheld spans stay markers) */
+const modelText = (node) => { try { const a = mdAgent(); return a?.modelTextOf ? a.modelTextOf(node.toJSON()) : node.textContent } catch { return node.textContent } }
+
+/** what is selected in the 마크다운 editor and where (enough for the editor's ops: the top-level block range), or null */
+export function markdownSelection(ed) {
+  const st = ed?.state
+  const sel = st?.selection
+  if (!sel || sel.empty) return null
+  const doc = st.doc
+  // the words as the editor's own AI sees them: what the person withheld from AI stays a marker. (The editor's redacting reader parts
+  // top-level blocks only — two items of one list ran together, 「온라인 강의 A온라인 강의 B」 — so it reads only a selection that holds a
+  // withheld span; any other is the document's own words, a space between blocks and items.)
+  const a = mdAgent()
+  const withheldMark = st.schema?.marks?.redaction
+  let text = ''
+  try {
+    const withheld = !!withheldMark && doc.rangeHasMark(sel.from, sel.to, withheldMark)
+    text = withheld && a?.redactTextBetween ? a.redactTextBetween(ed.getJSON(), sel.from, sel.to) : doc.textBetween(sel.from, sel.to, ' ', ' ')
+  } catch { text = '' }
+  text = plain(text).slice(0, 2000)
+  if (!text) return null
+  const $from = doc.resolve(sel.from)
+  const $to = doc.resolve(sel.to)
+  const blockIndex = $from.index(0)
+  // (a selection ending at the start of the next block does not reach into it)
+  const blockEnd = Math.max(blockIndex, sel.to > sel.from && $to.parentOffset === 0 && $to.depth === 1 ? $to.index(0) - 1 : $to.index(0))
+  // the nearest heading above the selection (the selection's own first block when that is a heading only if it is all of it)
+  let heading = ''
+  for (let i = blockIndex; i >= 0; i--) {
+    const n = doc.child(i)
+    if (n.type.name === 'heading' && (i < blockIndex || blockEnd > blockIndex)) { heading = plain(modelText(n)); break }
+  }
+  const blocks = []
+  doc.forEach((node, offset, i) => { if (i >= blockIndex && i <= blockEnd) blocks.push({ node, offset }) })
+  let kind = 'text'
+  let where
+  if (blocks.every((b) => isList(b.node))) {
+    // the list items the selection touches (top-level items of each list)
+    let items = 0
+    for (const { node, offset } of blocks) {
+      node.forEach((item, off) => { const a = offset + 1 + off; if (a < sel.to && a + item.nodeSize > sel.from) items++ })
+    }
+    kind = 'list'
+    where = L(`목록 ${items}항목`, `List, ${items} item${items === 1 ? '' : 's'}`)
+  } else if (blocks.length === 1 && blocks[0].node.type.name === 'table') {
+    const { node, offset } = blocks[0]
+    let n = 0
+    doc.forEach((x, _o, i) => { if (i <= blockIndex && x.type.name === 'table') n++ })
+    const grid = tableGrid(node)
+    const hit = []
+    for (const [rel, g] of grid) { const abs = offset + 1 + rel; if (abs < sel.to && abs + g.node.nodeSize > sel.from) hit.push(g) }
+    kind = 'table'
+    if (hit.length) {
+      const one = (a, b) => (a === b ? `${a + 1}` : `${a + 1}~${b + 1}`)
+      const r = { row: Math.min(...hit.map((g) => g.row)), col: Math.min(...hit.map((g) => g.col)), rowEnd: Math.max(...hit.map((g) => g.rowEnd)), colEnd: Math.max(...hit.map((g) => g.colEnd)) }
+      where = `${L('표', 'Table')} ${n} · ${L(`${one(r.row, r.rowEnd)}행 ${one(r.col, r.colEnd)}열`, `row ${one(r.row, r.rowEnd)}, col ${one(r.col, r.colEnd)}`)}`
+      return { editor: 'markdown', kind, text, blockIndex, blockEnd, from: sel.from, to: sel.to, table: n, range: r, ...(heading ? { heading } : {}), label: heading ? `${clip(heading, 30)} · ${where}` : where }
+    }
+    where = `${L('표', 'Table')} ${n}`
+  } else if (blocks.length === 1) {
+    const k = MD_KIND[blocks[0].node.type.name]
+    kind = blocks[0].node.type.name === 'paragraph' ? 'text' : blocks[0].node.type.name
+    where = k ? L(k[0], k[1]) : blocks[0].node.type.name
+  } else {
+    const paras = blocks.every((b) => b.node.type.name === 'paragraph')
+    where = paras ? L(`문단 ${blocks.length}개`, `${blocks.length} paragraphs`) : L(`블록 ${blocks.length}개`, `${blocks.length} blocks`)
+  }
+  return { editor: 'markdown', kind, text, blockIndex, blockEnd, from: sel.from, to: sel.to, ...(heading ? { heading } : {}), label: heading ? `${clip(heading, 30)} · ${where}` : where }
+}
+
+// ---------------------------------------------------------------- the selection, live (엑셀)
+// The sheets editor's own API (Univer's Facade, handed to the page as window.__ieumSheetsUniver() by build-web.mjs
+// exposeSheetsUniver — the current workbook's runtime): the active range, its sheet and values. Without it, the name box (the
+// range only).
+function sheetsApi() {
+  try { return window.__ieumSheetsUniver?.() || null } catch { return null }
+}
+/** a range's values as a person reads them (row by row, the first few) */
+export function rangeText(values, max = 2000) {
+  const rows = Array.isArray(values) ? values : []
+  return plain(rows.map((r) => (Array.isArray(r) ? r : [r]).map((v) => (v == null ? '' : String(v))).filter(Boolean).join(' ')).filter(Boolean).join(' / ')).slice(0, max)
+}
+const SHEET_ROWS = 40
+const SHEET_COLS = 20
+export function sheetsSelection() {
+  const api = sheetsApi()
+  let range = ''
+  let sheet = ''
+  let text = ''
+  try {
+    const book = api?.getActiveWorkbook?.()
+    const ws = book?.getActiveSheet?.()
+    const r = ws?.getActiveRange?.() || book?.getActiveRange?.()
+    if (r) {
+      range = String(r.getA1Notation?.() || '').replace(/^.*!/, '').replace(/\$/g, '')
+      sheet = String(ws?.getSheetName?.() || '')
+      // the values of its first rows and columns only: a whole column or sheet selected is a million cells, never read whole
+      const g = r.getRange?.()
+      if (g && [g.startRow, g.endRow, g.startColumn, g.endColumn].every(Number.isInteger)) {
+        const rows = g.endRow - g.startRow + 1
+        const cols = g.endColumn - g.startColumn + 1
+        const head = rows > SHEET_ROWS || cols > SHEET_COLS ? ws?.getRange?.(g.startRow, g.startColumn, Math.min(rows, SHEET_ROWS), Math.min(cols, SHEET_COLS)) : r
+        text = head ? rangeText(head.getValues?.()) : ''
+      }
+    }
+  } catch { /* the API changed: the name box below */ }
+  if (!range) {
+    const m = sheetsMention()
+    if (!m) return null
+    range = m.range
+    sheet = m.sheet || ''
+  }
+  if (!range) return null
+  const label = `${sheet ? `${sheet}!` : ''}${range}`
+  return { editor: 'sheets', kind: 'range', cells: range, ...(sheet ? { sheet } : {}), text: text || label, label }
+}
+
+function installSelection(toParent, editor) {
+  const read = editor === 'markdown' ? () => markdownSelection(docsEditor()) : editor === 'sheets' ? sheetsSelection : () => docsSelection(docsEditor())
   const hooked = new WeakSet()
   let last = 'null'
   let timer = null
+  // a sheet always has an active cell (A1 as it opens): that alone is not something the person picked — a single cell is told
+  // only once they have touched the grid (a range of several cells always is)
+  let touched = false
   const tell = () => {
     clearTimeout(timer)
     timer = setTimeout(() => {
       let s = null
-      try { s = docsSelection(docsEditor()) } catch { s = null }
+      try { s = read() } catch { s = null }
+      if (s && editor === 'sheets' && !touched && !/:/.test(s.cells || '')) s = null
       // (the same place again is not news; positions alone moving under an edit are)
       const key = JSON.stringify(s)
       if (key === last) return
       last = key
       toParent('selection', { selection: s })
     }, 180)
+  }
+  if (editor === 'sheets') {
+    // the grid is a canvas: what is selected changes with the pointer and the keys (the API has no event of its own here)
+    for (const ev of ['mouseup', 'keyup', 'touchend']) window.addEventListener(ev, () => { touched = true; setTimeout(tell, 60) }, true)
+    setInterval(tell, 1500)
+    return
   }
   // the editor is made after the document loads (and again for another document): hook each one
   setInterval(() => {
@@ -538,6 +679,130 @@ function installSelection(toParent) {
     ed.on('update', tell)
     tell()
   }, 500)
+}
+
+// ---------------------------------------------------------------- 마크다운 live session
+// The host's live commands for an open .md (worker-mcp.mjs office_live_read · office_live_apply_ops → live.mjs `markdown:mcp-command`),
+// answered with the editor's own agent tools (build-web.mjs exposeMarkdownAgent): the numbered block outline, blocks as markdown,
+// and its ops (insertContent · replaceBlocks · deleteBlocks · replaceText · setStyle · setLink · setBlockType · toggleList ·
+// moveBlocks · duplicateBlocks · insertTable · editTable · …) run in the open editor — the person sees them land (the editor's own
+// yellow wash for AI changes, cleared a few seconds later), and each batch is one step of the editor's undo. Saving stays the person's.
+//
+// The person may be typing meanwhile (2026-12-05: 「사람이 편집 중일 때」). Nothing is locked; an op that addresses blocks by number
+// is checked first: the blocks it names must hold what they held when the agent last read the document (or after its last batch).
+// A block the person changed since — or moved by inserting above it — refuses the batch with what is there now, and the agent reads
+// again. Blocks the person did not touch are edited while they type elsewhere.
+const MD_GUIDE_CHARS = 9000
+// prosemirror-history's closeHistory(tr) is this meta (its PluginKey 'closeHistory'); the page has no import of its own
+const CLOSE_HISTORY = 'closeHistory$'
+/** each top-level block's fingerprint: its kind and its words (what an index-addressed op relies on) */
+export function blockPrints(doc, textOf = (n) => n.textContent) {
+  const out = []
+  doc.forEach((n) => out.push(`${n.type.name}|${textOf(n)}`))
+  return out
+}
+/** the block indexes an op relies on: its target range and its numeric anchor (after: N) */
+export function opBlocks(op) {
+  const out = []
+  const t = op?.target
+  if (t && typeof t === 'object' && Number.isInteger(t.start)) {
+    const end = Number.isInteger(t.end) ? t.end : t.start
+    for (let i = t.start; i <= end && i - t.start < 400; i++) out.push(i)
+  }
+  if (Number.isInteger(op?.after) && op.after >= 0) out.push(op.after)
+  if (op?.op === 'moveBlocks' && Number.isInteger(op.after) && op.after >= 0) out.push(op.after)
+  return [...new Set(out)]
+}
+/** the first block an index-addressed batch relies on that is not what the agent saw → { index, was, now } or null */
+export function staleBlock(ops, seen, now) {
+  if (!Array.isArray(seen)) return null
+  for (const op of ops) {
+    for (const i of opBlocks(op)) {
+      if (seen[i] !== now[i]) return { index: i, was: seen[i] ?? null, now: now[i] ?? null }
+    }
+  }
+  return null
+}
+const wordsOf = (print) => (print == null ? null : String(print).slice(String(print).indexOf('|') + 1))
+
+function markdownLiveBridge(ipcRenderer) {
+  let seen = null
+  let washTimer = null
+  const editor = () => {
+    const ed = docsEditor()
+    if (!ed || !mdAgent()) throw new Error(L('마크다운 편집기가 아직 열리지 않았습니다', 'The Markdown editor is not open yet'))
+    return ed
+  }
+  const wash = (ed) => {
+    clearTimeout(washTimer)
+    washTimer = setTimeout(() => { try { ed.view.dispatch(ed.state.tr.setMeta('aiHighlightClear', true)) } catch { /* closed */ } }, 6000)
+  }
+  const COMMANDS = {
+    // the outline (index | type | preview, and the person's selection), and — when asked — blocks as markdown and the op catalogue
+    read_document: ({ fromBlock, toBlock, guide } = {}) => {
+      const ed = editor()
+      const a = mdAgent()
+      seen = blockPrints(ed.state.doc, modelText)
+      let text = a.buildDocContext(ed)
+      if (Number.isInteger(fromBlock)) {
+        const r = a.executeTool(ed, { id: 'read', name: 'read_blocks', input: { startIndex: fromBlock, endIndex: Number.isInteger(toBlock) ? toBlock : fromBlock } })
+        text += `\n\n## Blocks ${fromBlock}–${Number.isInteger(toBlock) ? toBlock : fromBlock} as markdown\n${r?.output ?? ''}`
+      }
+      if (guide !== false) text += `\n\n## Ops (office_live_apply_ops for this 마크다운 document)\n${String(a.buildOpsGuide()).slice(0, MD_GUIDE_CHARS)}`
+      return { text, blocks: ed.state.doc.childCount, editor: 'markdown' }
+    },
+    apply_ops: ({ ops: raw } = {}) => {
+      const ed = editor()
+      const a = mdAgent()
+      const parsed = a.validateOps(raw)
+      if (parsed?.error) throw new Error(parsed.error)
+      const ops = parsed.ops
+      const now = blockPrints(ed.state.doc, modelText)
+      if (!seen && ops.some((op) => opBlocks(op).length)) {
+        throw new Error(L('블록 번호로 고치기 전에 office_live_read 로 지금 문서를 읽으세요(고치지 않았어요).', 'Read the document with office_live_read before editing by block number (nothing was changed).'))
+      }
+      const stale = staleBlock(ops, seen, now)
+      if (stale) {
+        // (what it read stays what it read: the same batch sent again unread is refused again — a block above the person added would
+        // otherwise take an edit meant for the one below)
+        throw new Error(L(
+          `그 사이 사람이 문서를 고쳐서 블록 ${stale.index} 이(가) 읽었을 때와 달라졌어요(읽었을 때: "${clip(wordsOf(stale.was), 60)}", 지금: "${clip(wordsOf(stale.now), 60)}"). 고치지 않았어요 — office_live_read 로 다시 읽고 지금 번호로 고치세요.`,
+          `The person changed the document meanwhile: block ${stale.index} is not what you read (then: "${clip(wordsOf(stale.was), 60)}", now: "${clip(wordsOf(stale.now), 60)}"). Nothing was changed — read it again with office_live_read and use the current numbers.`,
+        ))
+      }
+      // the AI's batch is its own step of the editor's undo: closed off from what the person typed just before and after
+      const closeHistory = () => { try { ed.view.dispatch(ed.state.tr.setMeta(CLOSE_HISTORY, true)) } catch { /* no history */ } }
+      closeHistory()
+      const r = a.runOps(ed, ops, { source: 'ai' })
+      closeHistory()
+      const lines = r.results.map((res, i) => (res.ok ? `ops[${i}] ${ops[i].op}: ${res.message}` : `ops[${i}] ${ops[i].op} FAILED: ${res.error}`))
+      const skipped = ops.length - r.results.length
+      if (skipped > 0) lines.push(`${skipped} later op(s) were not executed.`)
+      if (r.blocksChanged) lines.push('Block numbers may have changed: read again (office_live_read) before more edits by number.')
+      seen = blockPrints(ed.state.doc, modelText)
+      if (r.applied > 0) wash(ed)
+      // (some ops landed and a later one failed: done as far as it went — the summary says which; none landed: not done)
+      const failed = r.results.find((x) => !x.ok)
+      return { ok: !failed || r.applied > 0, mutated: r.applied > 0, applied: r.applied, of: ops.length, summary: lines.join('\n'), ...(failed ? { error: failed.error, partial: r.applied > 0 } : {}) }
+    },
+    save_document: () => { throw new Error(L('마크다운 문서는 사람이 저장해요(저장 단추 · ⌘S)', 'The person saves a Markdown document (its Save button, ⌘S)')) },
+  }
+  ipcRenderer.on('markdown:mcp-command', async (_event, msg) => {
+    const { requestId, command, payload } = msg || {}
+    try {
+      const fn = COMMANDS[command]
+      if (!fn) throw new Error(L(`마크다운 편집기가 모르는 명령: ${command}`, `Command unknown to the Markdown editor: ${command}`))
+      ipcRenderer.send('markdown:mcp-result', { requestId, ok: true, result: await fn(payload || {}) })
+    } catch (err) {
+      ipcRenderer.send('markdown:mcp-result', { requestId, ok: false, error: String(err?.message || err) })
+    }
+  })
+  // ready once the editor and its tools are on the page (a plain-text file opens the source view: no tiptap, never ready)
+  const ready = (tries = 120) => {
+    if (docsEditor() && mdAgent()) return ipcRenderer.send('markdown:mcp-ready')
+    if (tries > 0) setTimeout(() => ready(tries - 1), 1000)
+  }
+  ready()
 }
 
 // ---------------------------------------------------------------- cell alignment, and what the document shows (워드 live edits)
@@ -831,14 +1096,19 @@ function installParentRequests(editor, toParent) {
   })
 }
 
+// the editors whose page tells its selection as it changes, and that take a click to mention
+export const SELECTION_EDITORS = ['docs', 'markdown', 'sheets']
+export const MENTION_EDITORS = ['docs', 'markdown', 'sheets', 'hwp']
+
 export function installPageLive({ editor, ipcRenderer, toParent, assistantParent, pageLang }) {
   if (pageLang === 'en' || pageLang === 'ko') lang = pageLang
   if (editor === 'hwp') hwpLiveBridge(ipcRenderer)
   if (editor === 'docs' && ipcRenderer) docsLiveBridge(ipcRenderer)
-  if (assistantParent && ['docs', 'sheets', 'hwp'].includes(editor)) installMentions(editor, toParent)
+  if (editor === 'markdown' && ipcRenderer) markdownLiveBridge(ipcRenderer)
+  if (assistantParent && MENTION_EDITORS.includes(editor)) installMentions(editor, toParent)
   if (assistantParent && ['docs', 'hwp'].includes(editor)) installParentRequests(editor, toParent)
-  if (assistantParent && editor === 'docs') installSelection(toParent)
-  // the framing page asks which requests this page answers ('pictures': 'picture' / 'replace-picture')
-  // and whether it tells its selection ('selection')
-  if (assistantParent) toParent('page-live', { pictures: ['docs', 'hwp'].includes(editor), selection: editor === 'docs' })
+  if (assistantParent && SELECTION_EDITORS.includes(editor)) installSelection(toParent, editor)
+  // the framing page asks which requests this page answers ('pictures': 'picture' / 'replace-picture'),
+  // whether it tells its selection ('selection') and takes clicks to mention ('mentions')
+  if (assistantParent) toParent('page-live', { pictures: ['docs', 'hwp'].includes(editor), selection: SELECTION_EDITORS.includes(editor), mentions: MENTION_EDITORS.includes(editor) })
 }

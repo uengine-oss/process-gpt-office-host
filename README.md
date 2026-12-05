@@ -86,7 +86,7 @@ Process GPT (Vue 3)                                   office-host (Node 22, 컨�
   - 워드: 표(번호·행·열·첫 줄), 그림(번호), 문단(블록 번호·글)
   - 엑셀: 이름 상자의 셀 범위
   - 한글: 그림(번호), 표(번호·행·열 — 에이전트 플러그인 `selection`·`readTable`로 찾음), 문단
-- **고른 부분(워드).** 문서에서 고른 것이 바뀔 때마다 `{type:'selection', selection}`을 보낸다(고른 것이 없으면 `null`). `selection`에는 다음이 들어 있다.
+- **고른 부분(워드 · 마크다운 · 엑셀).** 문서에서 고른 것이 바뀔 때마다 `{type:'selection', selection}`을 보낸다(고른 것이 없으면 `null`). `selection`에는 다음이 들어 있다.
   - `label`: 자리. 「표 1 · 3행 2열」, 「문단」, 「문단 2개」, 「이미지 1」
   - `text`: 고른 글
   - `blockIndex`·`blockEnd`: 맨 위 블록 번호. `office_live_read`의 번호와 같다
@@ -95,7 +95,11 @@ Process GPT (Vue 3)                                   office-host (Node 22, 컨�
   - `from`·`to`: 문서 위치. 연산 target 의 `range`에 쓴다(칸 선택이면 첫 칸 하나만 가리킨다 — ProseMirror 의 Selection.from·to)
   - `textRanges [{from, to}]`(표): 고른 칸을 행마다 덮는 문서 위치. 칸 안 글의 문단·글꼴 연산(`setParagraphFormat`·`setFont`)은 이것마다 하나씩 보낸다
 
-  칸 선택(CellSelection)이면 그 칸들만 센다. 틀 페이지는 이것을 채팅 입력창의 칩으로 보인다. 에이전트는 그 자리를 `office_live_apply_ops`의 target 으로 쓴다. 예: `{"op":"setTableCellFormat","target":{"nodeType":"table","blockIndexes":[2]},"range":{"row":2,"col":1},"vAlign":"center"}`. 시험은 `node --test host/page-live.test.mjs`다.
+  칸 선택(CellSelection)이면 그 칸들만 센다.
+  - 마크다운(`markdownSelection`): `editor:'markdown'`, `kind`(`list` · `table` · `text` · `heading` …), `heading`(고른 곳 위의 가장 가까운 제목), `label`(「5. 참고 자료 · 목록 2항목」, 「4. 장비 구분 · 표 1 · 2행 2열」), `text`(편집기 AI 가 보는 글, 2,000자), `blockIndex`·`blockEnd`(편집기 연산의 블록 번호), 표면 `table`·`range`.
+  - 엑셀(`sheetsSelection`): `editor:'sheets'`, `kind:'range'`, `cells`(「B2:C3」), `sheet`, `text`(값, 행은 「/」), `label`(「Sheet1!B2:C3」). 편집기의 스프레드시트 API(Univer Facade — `build-web.mjs`의 `exposeSheetsUniver`가 `window.__ieumSheetsUniver()`로 꺼냄)로 읽고, 없으면 이름 상자. 시트를 열 때 놓인 칸(A1)은 고른 것이 아니므로, 셀 하나는 사람이 표를 누르거나 키를 쓴 뒤에만 알린다.
+
+  틀 페이지는 이것을 채팅 입력창의 칩으로 보인다. 에이전트는 그 자리를 `office_live_apply_ops`의 target 으로 쓴다. 예: `{"op":"setTableCellFormat","target":{"nodeType":"table","blockIndexes":[2]},"range":{"row":2,"col":1},"vAlign":"center"}`. 시험은 `node --test host/page-live.test.mjs`다.
 - **워드 서식 편집의 후처리(`office_live_apply_ops`, 워드).** 연산을 적용한 뒤 페이지에 두 가지를 요청한다(`docs:page-command`, `live.mjs`의 `runPage`).
   - `cell_align_ops`: 이 배치에서 칸의 세로 정렬(`setTableCellFormat` `vAlign`)을 바꿨으면, 해당 칸의 가장자리 문단 간격(첫 문단의 위 간격 + 마지막 문단의 아래 간격, 화면에 표시된 값)을 정렬에 맞게 재배분하는 `setParagraphFormat` 연산을 만든다. 위쪽 정렬은 모두 아래로, 가운데 정렬은 위아래에 절반씩, 아래쪽 정렬은 모두 위로 배분한다. 간격의 합은 그대로이므로 칸 높이는 바뀌지 않는다. host는 이 연산을 편집기 연산으로 한 번 더 적용하고 결과에 `aligned {cells, paragraphs, summary}`를 붙인다.
     근거: 운영 2026-11-25 12:57. python-docx 기본값으로 작성한 회의록에는 행 높이가 지정되어 있지 않았고, 칸의 각 문단에는 문서 기본 아래 간격(200 twips, 약 13px)이 있었다. 칸 내용이 칸을 꽉 채워 세로 가운데 정렬을 적용해도 글이 움직이지 않았다(Word도 동일하게 표시한다).
@@ -106,6 +110,13 @@ Process GPT (Vue 3)                                   office-host (Node 22, 컨�
   - `office_live_read`(한글: 본문·표 목록·그림 목록)
   - `office_live_hwp_table`(read·fill·add_rows·remove_rows)
   - `office_live_hwp_text`(replace·insert)
+- **마크다운 실시간 세션(`markdownLiveBridge`).** 마크다운 편집기도 자체 MCP 다리가 없어서, 페이지가 host의 `markdown:mcp-command`에 편집기 자신의 AI 연산으로 답한다(`LIVE_EDITORS`에 `markdown`). 연산 모듈(`buildDocContext` · `executeTool` · `runOps` · `validateOps` · `buildOpsGuide` …)은 `build-web.mjs`의 `exposeMarkdownAgent`가 `globalThis.__ieumMarkdownAgent`로 꺼낸다(포크 소스는 그대로, 이름이 바뀌면 빌드가 실패한다).
+  - `office_live_read`: 블록 목차와 연산 설명서, `from_block`·`to_block`이면 그 블록들의 마크다운.
+  - `office_live_apply_ops`: 편집기 연산(`insertContent` · `replaceBlocks` · `replaceText` · `setLink` · `setStyle` · `editTable` …). 고친 곳은 편집기의 노란 표시로 몇 초 보인다. 묶음 앞뒤로 되돌리기 기록을 닫아(`closeHistory$`) 사람의 입력과 같은 되돌리기 단계로 묶이지 않는다.
+  - 사람이 쓰는 중: 잠그지 않는다. 읽을 때(그리고 고친 뒤) 블록마다 「종류|글」 지문을 남기고(`blockPrints`), 번호로 가리킨 블록(`opBlocks`)이 그 사이 바뀌었으면(`staleBlock`) 아무것도 고치지 않고 「그 사이 사람이 문서를 고쳐서 블록 N …」 오류를 돌려준다. 읽은 적 없이 번호로 고치면 먼저 읽으라고 거절한다.
+  - `office_live_save`는 마크다운을 거절한다. 저장은 사람이 한다.
+  - 시험: `node --test host/page-live-markdown.test.mjs`.
+- **여는 번호(`opening`).** 틀 페이지가 편집기 주소에 `opening=<번호>`를 붙이면(문서를 열 때마다 새 번호), host는 그 연결에 번호를 달고 `office_live_documents`의 세션에 싣는다. 같은 사람이 같은 파일을 두 곳에 열었을 때 틀 페이지의 에이전트는 메시지를 보낸 화면의 세션을 고른다.
 - **그림 왕복.** 틀 페이지가 `{type:'hwp-picture', n, requestId}`로 그림 N의 바이트를 받고, `{type:'hwp-replace-picture', n, bytes}`로 새 바이트를 넘긴다.
   - 문서를 hwpx로 내보내 `BinData/` 그 그림만 바꾸고, 같은 이름으로 다시 연다. 스크롤 위치는 지킨다.
   - pgpt-pro는 이것으로 "@이미지 1 색을 바꿔 줘"를 포토크래프트에서 고친 뒤 제자리에 넣는다.

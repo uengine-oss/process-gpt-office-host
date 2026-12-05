@@ -112,6 +112,8 @@ wss.on('connection', (socket, req) => {
     contents.userToken = query.get('token') || null
     if (!EDITORS.includes(editor)) throw new Error(`unknown editor: ${editor}`)
     contents.readOnly = query.get('readonly') === '1'
+    // the framing page's id for this opening (live.mjs sessionsOf): a short token, nothing else kept
+    contents.opening = /^[\w-]{1,80}$/.test(query.get('opening') || '') ? query.get('opening') : null
     const { file } = await openWorkspace(contents, {
       src: query.get('src'),
       name: query.get('name'),

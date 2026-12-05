@@ -34,6 +34,42 @@ function exposeRhwpEditor() {
   }
 }
 
+// The 마크다운 editor's own agent tools (apps/markdown ai/tools.ts: the numbered block outline, the blocks as markdown,
+// its op catalogue and runner — what its built-in AI panel uses) are handed to the page as window.__ieumMarkdownAgent, so
+// the host's live session (page-live.mjs markdownLiveBridge) edits an open .md with the same operations, in front of the
+// person, with the editor's own undo and AI-change wash. The fork's source is untouched.
+// (modelTextOf · redactTextBetween: the words the person withheld from AI 「AI 에게 숨기기」 stay hidden in what the page tells, too)
+const MARKDOWN_AGENT = ['buildDocContext', 'executeTool', 'runOps', 'validateOps', 'buildOpsGuide', 'blockIndexRange', 'modelTextOf', 'redactTextBetween']
+function exposeMarkdownAgent() {
+  return {
+    name: 'ieum-expose-markdown-agent',
+    transform(code, id) {
+      if (!/[\\/]apps[\\/]markdown[\\/]src[\\/]renderer[\\/]ai[\\/]tools\.ts$/.test(id)) return null
+      for (const name of MARKDOWN_AGENT) {
+        if (!new RegExp(`\\b${name}\\b`).test(code)) throw new Error(`expose-markdown-agent: ${name} is gone from apps/markdown ai/tools.ts`)
+      }
+      return `${code}\ntry { globalThis.__ieumMarkdownAgent = { ${MARKDOWN_AGENT.join(', ')} } } catch {}\n`
+    },
+  }
+}
+
+// The 엑셀 editor's Univer API (its Facade — the active workbook, sheet and range) is handed to the page as
+// window.__ieumSheetsUniver() — the current runtime's, read when asked — so the page tells what range the person selected and
+// its values (page-live.mjs sheetsSelection) without the editor's dev-only e2e hook (__genofficeDebugHooks). The fork's source
+// is untouched.
+function exposeSheetsUniver() {
+  return {
+    name: 'ieum-expose-sheets-univer',
+    enforce: 'pre',
+    transform(code, id) {
+      if (!/[\\/]apps[\\/]sheets[\\/]src[\\/]renderer[\\/]App\.tsx$/.test(id)) return null
+      const marker = /const univerRef = useRef(?:<[^>\n]*>)?\(null\);?\r?\n/
+      if (!marker.test(code)) throw new Error('expose-sheets-univer: apps/sheets App.tsx univerRef changed')
+      return code.replace(marker, (m) => `${m}  try { globalThis.__ieumSheetsUniver = () => univerRef.current?.univerAPI ?? null } catch {}\n`)
+    },
+  }
+}
+
 for (const editor of editors) {
   const appDir = resolve(fork, 'apps', editor)
   const require = createRequire(resolve(appDir, 'package.json'))
@@ -51,7 +87,7 @@ for (const editor of editors) {
       base: './',
       logLevel: 'warn',
       build: { outDir: resolve(out, editor), emptyOutDir: true, reportCompressedSize: false },
-      plugins: [viteBrand(), exposeRhwpEditor()],
+      plugins: [viteBrand(), exposeRhwpEditor(), exposeMarkdownAgent(), exposeSheetsUniver()],
     }),
   )
   console.log(`built ${editor} in ${((Date.now() - started) / 1000).toFixed(1)}s`)
