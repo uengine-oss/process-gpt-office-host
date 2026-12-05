@@ -20,7 +20,7 @@ const wsUrl = (() => {
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
   url.searchParams.set('editor', typeof __IEUM_EDITOR__ === 'string' ? __IEUM_EDITOR__ : '')
   // `file` is the local-trial alias of `src`
-  for (const [from, to] of [['src', 'src'], ['file', 'src'], ['name', 'name'], ['token', 'token'], ['readonly', 'readonly']]) {
+  for (const [from, to] of [['src', 'src'], ['file', 'src'], ['name', 'name'], ['token', 'token'], ['readonly', 'readonly'], ['opening', 'opening']]) {
     if (params.get(from)) url.searchParams.set(to, params.get(from))
   }
   return url.href

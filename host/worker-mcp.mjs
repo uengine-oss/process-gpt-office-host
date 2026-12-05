@@ -15,7 +15,7 @@
 // Tools: office_guide, office_read_document, office_apply_ops, office_convert,
 // and the live ones (live.mjs) that edit a document the calling user has open, in front of them:
 // office_live_documents, office_live_read, office_live_write, office_live_replace, office_live_apply_ops,
-// office_live_save.
+// office_live_save (워드·엑셀·한글; 마크다운은 office_live_read · office_live_apply_ops — page-live.mjs markdownLiveBridge).
 // HWP/HWPX: read only here (the engines have no headless HWP writer); they are
 // edited in the browser editor.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -280,7 +280,7 @@ function registerLiveTools(server, claims) {
   server.registerTool(
     'office_live_documents',
     {
-      description: '이 사용자가 지금 편집기에 열어 둔 문서 목록. 여기 나온 문서는 office_live_* 도구로 사람이 보는 앞에서 고칠 수 있다(워드·엑셀·한글).',
+      description: '이 사용자가 지금 편집기에 열어 둔 문서 목록. 여기 나온 문서는 office_live_* 도구로 사람이 보는 앞에서 고칠 수 있다(워드·엑셀·한글·마크다운). 같은 파일이 여러 화면에 열려 있으면 opening 으로 구분한다(대화가 알려 준 opening 의 세션을 고친다).',
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
@@ -290,14 +290,25 @@ function registerLiveTools(server, claims) {
   server.registerTool(
     'office_live_read',
     {
-      description: '열린 문서의 지금 내용(저장 전 편집 포함). 워드는 블록 번호가 붙은 본문, 엑셀은 시트 요약(addresses 를 주면 그 셀 값).',
-      inputSchema: { session_id: z.string(), addresses: z.array(z.string()).optional(), sheet: z.string().optional() },
+      description:
+        '열린 문서의 지금 내용(저장 전 편집 포함). 워드는 블록 번호가 붙은 본문, 엑셀은 시트 요약(addresses 를 주면 그 셀 값). ' +
+        '마크다운은 블록 번호 목차("번호 | 종류 | 앞부분")와 편집 연산 설명서(office_live_apply_ops 의 ops) — from_block~to_block 을 주면 그 블록들을 마크다운 원문으로 함께 준다(설명서는 빼고). ' +
+        '마크다운을 번호로 고치기 전에는 꼭 읽는다: 고칠 때 그 블록이 읽었을 때와 다르면(사람이 그 사이 고쳤으면) 고치지 않고 알려 준다.',
+      inputSchema: {
+        session_id: z.string(),
+        addresses: z.array(z.string()).optional(),
+        sheet: z.string().optional(),
+        from_block: z.number().int().min(0).optional().describe('마크다운: 원문으로 읽을 첫 블록 번호'),
+        to_block: z.number().int().min(0).optional().describe('마크다운: 원문으로 읽을 마지막 블록 번호'),
+      },
       annotations: { readOnlyHint: true },
     },
-    async ({ session_id, addresses, sheet }) =>
-      live(session_id, (c) =>
-        c.editorName === 'sheets' ? runLive(c, 'read_sheet', { addresses, sheet }) : runLive(c, 'read_document', {}),
-      ),
+    async ({ session_id, addresses, sheet, from_block, to_block }) =>
+      live(session_id, (c) => {
+        if (c.editorName === 'sheets') return runLive(c, 'read_sheet', { addresses, sheet })
+        if (c.editorName === 'markdown') return runLive(c, 'read_document', { fromBlock: from_block, toBlock: to_block, guide: from_block === undefined })
+        return runLive(c, 'read_document', {})
+      }),
   )
 
   // 한글: the page answers with the editor's agent plugin (page-live.mjs); tables are numbered from 1
@@ -421,7 +432,8 @@ function registerLiveTools(server, claims) {
     'office_live_apply_ops',
     {
       description:
-        '열린 문서에 편집 연산을 적용한다(워드 apply_ops, 엑셀 시트 연산). 연산 형식은 office_guide 참고. ' +
+        '열린 문서에 편집 연산을 적용한다(워드 apply_ops, 엑셀 시트 연산, 마크다운 편집기 연산). 연산 형식은 office_guide 참고(마크다운은 office_live_read 가 주는 설명서). ' +
+        '마크다운: 한 번 부른 연산 묶음은 사람의 되돌리기(⌘Z)로 따로 되돌릴 수 있게 들어가고, 고친 곳은 잠깐 노랗게 보인다. 저장은 사람이 한다(office_live_save 는 마크다운을 저장하지 않는다). ' +
         '워드: 칸 세로 정렬(setTableCellFormat vAlign)은 칸 높이를 그대로 두고 칸 안 문단의 위아래 간격을 옮겨 글을 그 자리에 놓는다(aligned). ' +
         '결과의 check 에는 서식 연산마다 문서가 지금 보여 주는 것(칸: vAlign·fill·borders 와 글 위아래 남은 자리 above·below, 문단: 바꾼 값과 화면의 정렬·간격)이 온다 — 요청대로 됐는지는 그것으로 확인한다.',
       inputSchema: { session_id: z.string(), ops: OPS },
@@ -444,6 +456,7 @@ function registerLiveTools(server, claims) {
     async ({ session_id }) =>
       live(session_id, async (c) => {
         if (c.readOnly) throw new Error('미리보기로 연 문서는 저장하지 않는다')
+        if (c.editorName === 'markdown') throw new Error('마크다운 문서는 사람이 편집기에서 저장한다(고친 내용은 이미 화면에 있다)')
         const published = new Promise((resolve) => {
           const t = setTimeout(() => resolve(null), 15_000)
           c.once('office-published', (url) => {

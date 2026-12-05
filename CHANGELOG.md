@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 더함
+
+- **열린 마크다운 문서의 실시간 편집 세션 · 마크다운 · 엑셀에서 고른 부분 알리기 · 여는 번호** (2026-12-05, Process GPT Lite 화면 녹화, 스펙 `office-live-edit`) — 채팅 옆에 .md 를 열어 둔 채 일을 시키면 결과가 같은 이름의 새 판으로 오고 열린 편집기는 그대로였습니다. 실시간 세션이 워드 · 엑셀 · 한글에만 있었기 때문입니다. 이제 `markdown:mcp-command` 에 편집기 페이지가 마크다운 편집기 자신의 AI 연산으로 답합니다(`page-live.mjs` `markdownLiveBridge`, 연산 모듈은 `build-web.mjs` `exposeMarkdownAgent` 가 꺼냄 — 포크 소스는 그대로). `office_live_read` 는 블록 목차 · 연산 설명서(`from_block` · `to_block` 이면 그 블록의 마크다운), `office_live_apply_ops` 는 편집기 연산을 받고, `office_live_save` 는 마크다운을 거절합니다(저장은 사람이). 사람이 쓰는 중에는 잠그지 않고, 읽었을 때와 달라진 블록을 번호로 가리킨 묶음만 거절합니다(「그 사이 사람이 문서를 고쳐서 블록 N …」). 묶음 앞뒤로 되돌리기 기록을 닫아 사람의 입력과 같은 되돌리기 단계로 묶이지 않습니다. 고른 부분은 워드에 더해 마크다운(가장 가까운 제목 · 종류 · 블록 번호 · 글)과 엑셀(시트 · 범위 · 값 — Univer API 는 `build-web.mjs` `exposeSheetsUniver` 가 꺼냄, 셀 하나는 사람이 표를 만진 뒤에만)도 `selection` 으로 알립니다. 「@ 가리키기」도 마크다운에서 됩니다. 편집기 주소의 `opening` 은 연결에 달려 `office_live_documents` 의 세션에 실립니다(같은 파일이 두 곳에 열려 있을 때 보낸 화면을 고르게). 시험 `node --test host/page-live-markdown.test.mjs`.
+
 ### 고침
 
 - **휴대폰에서 마크다운 편집기의 글이 화면 폭을 쓴다** (2026-12-02, Process GPT Lite 휴대폰) — 휴대폰(폭 390px)에서 마크다운 · 텍스트 문서를 열면 편집기의 쪽(`.doc-page`)이 데스크톱용 좌우 여백 72px를 그대로 써서 글이 들어가는 폭이 246px뿐이었습니다(「글자가 들어가는 부분의 폭이 너무 좁아」). 고침은 포크(jinyoung/openoffice) PR #3 `fix/markdown-narrow-padding` 에 있습니다(`apps/markdown/src/renderer/styles.css`). 편집기 폭이 900px 이하이면 쪽과 원본 보기의 좌우 여백을 36px로, 640px 이하이면 16px로 줄이고 쪽 그림자를 없앱니다. 이제 390px 화면에서 글 폭은 358px입니다. 휴대폰 폭에서는 블록 왼쪽의 + · 끌기 손잡이를 숨깁니다(여백이 좁아져 첫 글자를 가리고, 손가락으로 누를 때도 나타나기 때문). 900px보다 넓은 화면, 문서 테마, 인쇄 · PDF · 그림 내보내기의 여백은 그대로입니다. 이 저장소는 `ieumoffice` 서브모듈을 그 커밋(709e72d)으로 옮깁니다. 포크 PR 이 병합되면 병합 커밋으로 다시 옮깁니다.

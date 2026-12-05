@@ -8,8 +8,8 @@
 import { randomUUID } from 'node:crypto'
 import { ipcMain, webContents } from './electron-main-shim.mjs'
 
-// 한글: the page answers for its editor (page-live.mjs), the editors' own bridge covers docs and sheets
-export const LIVE_EDITORS = new Set(['docs', 'sheets', 'hwp'])
+// 한글 · 마크다운: the page answers for its editor (page-live.mjs), the editors' own bridge covers docs and sheets
+export const LIVE_EDITORS = new Set(['docs', 'sheets', 'hwp', 'markdown'])
 const pending = new Map() // requestId -> { resolve, timer }
 
 for (const editor of LIVE_EDITORS) {
@@ -48,6 +48,9 @@ export function sessionsOf(userSub) {
       file_url: c.source?.url ?? null,
       read_only: Boolean(c.readOnly),
       ready: Boolean(c.mcpReady),
+      // which opening of the document this is (the framing page's own id for one editor panel): the same file open on a
+      // PC and a phone, or in two tabs, is two sessions — the turn names the one its message was sent from
+      ...(c.opening ? { opening: c.opening } : {}),
     }))
 }
 
