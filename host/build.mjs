@@ -8,6 +8,7 @@ import { dirname, resolve } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { esbuildBrand } from './brand.mjs'
+import { slidesFonts } from './slides-fonts.mjs'
 import { findForkRoot } from './fork-root.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -78,7 +79,7 @@ await build({
   platform: 'node',
   format: 'esm',
   target: 'node22',
-  plugins: [esbuildBrand(), forkRoot, viteQueries, nodeExternals],
+  plugins: [esbuildBrand(), slidesFonts(), forkRoot, viteQueries, nodeExternals],
   // main-process code uses __dirname/require; give the ESM bundle both
   banner: {
     js: "import { createRequire as __cr } from 'node:module'; import { fileURLToPath as __fu } from 'node:url'; import { dirname as __dn } from 'node:path'; const require = __cr(import.meta.url); const __filename = __fu(import.meta.url); const __dirname = __dn(__filename);",
